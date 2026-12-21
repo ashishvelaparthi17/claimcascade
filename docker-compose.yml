@@ -1,0 +1,29 @@
+# Local: model servers run natively on the Mac (Metal), the API in Docker.
+#   scripts/serve_models.sh   then   docker compose up --build
+# GPU host: `docker compose --profile gpu up` also starts both tiers on vLLM.
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      CLAIMCASCADE_SMALL_BASE_URL: ${SMALL_URL:-http://host.docker.internal:8080}
+      CLAIMCASCADE_LARGE_BASE_URL: ${LARGE_URL:-http://host.docker.internal:8081}
+      CLAIMCASCADE_POLICY_PATH: /policy/policy.json
+    volumes:
+      - ./runs/latest:/policy:ro
+    restart: unless-stopped
+
+  small:
+    profiles: ["gpu"]
+    image: vllm/vllm-openai:latest
+    command: ["--model", "/models/small", "--served-model-name", "default_model",
+              "--max-model-len", "4096"]
+    volumes: ["./checkpoints/qwen1.5b-lora-fused:/models/small:ro"]
+    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}
+
+  large:
+    profiles: ["gpu"]
+    image: vllm/vllm-openai:latest
+    command: ["--model", "Qwen/Qwen2.5-7B-Instruct", "--served-model-name", "default_model",
+              "--max-model-len", "8192"]
+    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}

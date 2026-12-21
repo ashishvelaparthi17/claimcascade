@@ -1,0 +1,25 @@
+# LoRA fine-tune for the cascade's small model on Apple Silicon (mlx-lm).
+# Fits comfortably in 24 GB unified memory. Run with: scripts/train.sh
+model: "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
+train: true
+data: "data/sft"
+adapter_path: "checkpoints/qwen1.5b-lora"
+fine_tune_type: lora
+optimizer: adamw
+mask_prompt: true          # loss only on the JSON answer, not the prompt
+num_layers: 16
+batch_size: 4
+grad_accumulation_steps: 2
+iters: 1500
+learning_rate: 1.0e-4
+max_seq_length: 2048
+grad_checkpoint: true
+steps_per_report: 25
+steps_per_eval: 250
+val_batches: 25
+save_every: 250
+seed: 42
+lora_parameters:
+  rank: 16
+  scale: 20.0
+  dropout: 0.05

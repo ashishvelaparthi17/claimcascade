@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import anthropic
+import httpx
 from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
 from anthropic.types.messages.batch_create_params import Request
 from pydantic import ValidationError
@@ -139,7 +140,9 @@ async def generate_online(
         return {"ok": 0, "failed": 0}
 
     client = client or anthropic.AsyncAnthropic(
-        max_retries=settings.max_retries, timeout=settings.request_timeout_s
+        api_key=settings.api_key(),
+        max_retries=settings.max_retries,
+        timeout=settings.request_timeout_s,
     )
     sem = asyncio.Semaphore(settings.concurrency)
 
@@ -214,6 +217,153 @@ async def generate_online(
     return {"ok": ok, "failed": failed}
 
 
+# --------------------------------------------------------------------------- local (free)
+
+LOCAL_FORMAT_HINT = (
+    "\n\nReturn ONLY a JSON object with exactly two keys: "
+    '"subject" (string, or null for non-email channels) and "body" (the full message text).'
+)
+
+
+def parse_local_draft(raw: str) -> DraftMessage:
+    """Lenient parse for open models: tolerates code fences and text around the JSON."""
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no_json")
+    try:
+        return DraftMessage.model_validate_json(raw[start : end + 1])
+    except ValidationError as e:
+        raise ValueError(f"invalid_json: {e.errors()[0]['msg']}") from e
+
+
+async def generate_local(
+    scenarios: list[Scenario],
+    paths: Paths,
+    settings: Settings,
+    client: httpx.AsyncClient | None = None,
+    attempts_per_item: int = 3,
+) -> dict[str, int]:
+    """Free generation with a local open model behind an OpenAI-compatible server.
+
+    Open models occasionally return malformed JSON, so each scenario gets a few attempts
+    before it is logged as a failure.
+    """
+    from claimcascade.extract.openai_compat import chat_completion
+
+    todo = pending(scenarios, paths)
+    log.info(
+        "local.start",
+        pending=len(todo),
+        model=settings.large_model,
+        concurrency=settings.local_concurrency,
+    )
+    if not todo:
+        return {"ok": 0, "failed": 0}
+    owns_client = client is None
+    client = client or httpx.AsyncClient(
+        base_url=settings.large_base_url, timeout=httpx.Timeout(settings.local_timeout_s)
+    )
+    sem = asyncio.Semaphore(settings.local_concurrency)
+
+    async def one(s: Scenario) -> tuple[Scenario, dict[str, Any] | None, str | None]:
+        payload = {
+            "model": settings.served_model_name,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": render_user_prompt(s) + LOCAL_FORMAT_HINT},
+            ],
+            "max_tokens": 1200,
+            "temperature": settings.teacher_temperature,
+        }
+        err = "unknown"
+        async with sem:
+            for _ in range(attempts_per_item):
+                try:
+                    body = await chat_completion(client, payload)
+                except httpx.ConnectError as e:
+                    raise FatalAPIError(
+                        f"cannot reach local model server at {settings.large_base_url}"
+                    ) from e
+                except httpx.HTTPError as e:
+                    err = f"http_error: {type(e).__name__}"
+                    continue
+                choice = body["choices"][0]
+                if choice.get("finish_reason") == "length":
+                    err = "max_tokens"
+                    continue
+                try:
+                    draft = parse_local_draft((choice.get("message") or {}).get("content") or "")
+                except ValueError as e:
+                    err = str(e)
+                    continue
+                u = body.get("usage") or {}
+                return (
+                    s,
+                    {
+                        "scenario_id": s.scenario_id,
+                        "subject": draft.subject,
+                        "body": draft.body,
+                        "model": settings.large_model,
+                        "mode": "local",
+                        "usage": {
+                            "input_tokens": u.get("prompt_tokens", 0),
+                            "output_tokens": u.get("completion_tokens", 0),
+                            "cache_read_input_tokens": 0,
+                            "cache_creation_input_tokens": 0,
+                        },
+                        "generated_at": dt.datetime.now(dt.UTC).isoformat(),
+                    },
+                    None,
+                )
+        return s, None, err
+
+    ok = failed = 0
+    started = time.monotonic()
+    tasks = [asyncio.create_task(one(s)) for s in todo]
+    try:
+        with (
+            JsonlAppender(paths.drafts, sync_every=5) as drafts,
+            JsonlAppender(paths.failures, sync_every=1) as fails,
+        ):
+            for fut in asyncio.as_completed(tasks):
+                s, rec, err = await fut
+                if rec is not None:
+                    drafts.write(rec)
+                    ok += 1
+                else:
+                    fails.write(
+                        {
+                            "scenario_id": s.scenario_id,
+                            "error": err,
+                            "mode": "local",
+                            "at": dt.datetime.now(dt.UTC).isoformat(),
+                        }
+                    )
+                    failed += 1
+                if (ok + failed) % 10 == 0:
+                    elapsed = time.monotonic() - started
+                    eta_min = (len(todo) - ok - failed) * elapsed / max(ok + failed, 1) / 60
+                    log.info(
+                        "local.progress",
+                        ok=ok,
+                        failed=failed,
+                        remaining=len(todo) - ok - failed,
+                        eta_minutes=round(eta_min, 1),
+                    )
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    finally:
+        if owns_client:
+            await client.aclose()
+    log.info(
+        "local.done", ok=ok, failed=failed, minutes=round((time.monotonic() - started) / 60, 1)
+    )
+    return {"ok": ok, "failed": failed}
+
+
 # --------------------------------------------------------------------------- batch
 
 
@@ -238,7 +388,9 @@ def submit_batches(
     }
     todo = [s for s in pending(scenarios, paths) if s.scenario_id not in in_flight]
     log.info("batch.submit.start", pending=len(todo), in_flight=len(in_flight))
-    client = client or anthropic.Anthropic(max_retries=settings.max_retries)
+    client = client or anthropic.Anthropic(
+        api_key=settings.api_key(), max_retries=settings.max_retries
+    )
 
     new_ids: list[str] = []
     for i in range(0, len(todo), BATCH_CHUNK):
@@ -273,7 +425,9 @@ def collect_batches(
     """Download results of finished batches. Expired/errored items are logged as failures
     and become eligible for resubmission on the next `submit`."""
     state = _load_batch_state(paths)
-    client = client or anthropic.Anthropic(max_retries=settings.max_retries)
+    client = client or anthropic.Anthropic(
+        api_key=settings.api_key(), max_retries=settings.max_retries
+    )
     totals = {"ok": 0, "failed": 0, "still_running": 0}
     done = ids_in(paths.drafts)
 
@@ -350,6 +504,9 @@ def usage_report(paths: Paths, settings: Settings) -> dict[str, float]:
         tot["output_tokens"] += u["output_tokens"]
         tot["cache_read"] += u["cache_read_input_tokens"]
         tot["cache_write"] += u["cache_creation_input_tokens"]
+        if r.get("mode") == "local":
+            cost += (u["input_tokens"] + u["output_tokens"]) * settings.large_price_per_mtok / 1e6
+            continue
         c = (
             u["input_tokens"] * pin
             + u["output_tokens"] * pout
