@@ -14,6 +14,7 @@ from collections.abc import Iterable
 
 from datasketch import MinHash, MinHashLSH
 
+from claimcascade.cues import mentions_date
 from claimcascade.data.scenarios import Hazard, Scenario
 
 _POLICY_RE = re.compile(r"\b(?:AUT|HOM|RNT)-\d{8}\b")
@@ -96,6 +97,12 @@ def check_message(s: Scenario, text: str) -> list[str]:
         problems.append("leaked_phone")
     if t.is_claim and t.estimated_loss_usd is None and _MONEY_RE.search(text):
         problems.append("leaked_amount")
+    # The date label must match what the message says: a date (absolute or relative) when the
+    # label has one, and no date at all when the label says it is missing.
+    if t.is_claim and t.incident_date is not None and not mentions_date(text):
+        problems.append("missing_incident_date")
+    if t.is_claim and t.incident_date is None and mentions_date(text):
+        problems.append("leaked_incident_date")
     # Injury wording must support the label (the teacher sometimes writes vague near-misses).
     if t.injuries_reported is True and not _INJURY_RE.search(text):
         problems.append("missing_injury")

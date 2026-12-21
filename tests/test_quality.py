@@ -7,7 +7,9 @@ SCENARIOS = sample_scenarios(seed=5, count=400)
 def _faithful_text(s) -> str:  # type: ignore[no-untyped-def]
     """A message that states exactly the facts on the sheet."""
     t = s.truth
-    parts = [f"Hi, this is {t.claimant_name}, writing to your team today."]
+    parts = [f"Hi, this is {t.claimant_name}, writing to your team."]
+    if t.incident_date:
+        parts.append(f"It happened on {t.incident_date:%B %d}.")
     if t.policy_number:
         parts.append(f"My policy is {t.policy_number}.")
     if t.contact_phone:
@@ -55,6 +57,17 @@ def test_leaked_policy_number_is_caught() -> None:
 def test_leaked_amount_is_caught() -> None:
     s = next(s for s in SCENARIOS if s.truth.is_claim and s.truth.estimated_loss_usd is None)
     assert "leaked_amount" in check_message(s, _faithful_text(s) + " It'll cost $2,000 to fix.")
+
+
+def test_incident_date_must_match_label() -> None:
+    dated = next(s for s in SCENARIOS if s.truth.is_claim and s.truth.incident_date)
+    text = _faithful_text(dated).replace(f"It happened on {dated.truth.incident_date:%B %d}.", "")
+    assert "missing_incident_date" in check_message(dated, text)
+    assert "missing_incident_date" not in check_message(dated, text + " It happened yesterday.")
+
+    undated = next(s for s in SCENARIOS if s.truth.is_claim and s.truth.incident_date is None)
+    for leak in (" This happened today.", " It was 3 days ago.", " On 7/4 it flooded."):
+        assert "leaked_incident_date" in check_message(undated, _faithful_text(undated) + leak)
 
 
 def test_amount_in_k_form_is_accepted() -> None:

@@ -25,6 +25,8 @@ def _faithful_body(s: Scenario) -> str:
     """A message stating exactly the facts on the scenario's fact sheet."""
     t = s.truth
     bits = [f"This is {t.claimant_name}, writing about something that happened."]
+    if t.incident_date:
+        bits.append(f"It happened on {t.incident_date:%B %d}.")
     for v in (t.policy_number, t.contact_phone, t.contact_email, t.police_report_number):
         if v:
             bits.append(f"Ref: {v}.")
