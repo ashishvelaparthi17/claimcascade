@@ -52,7 +52,7 @@ def check_message(s: Scenario, text: str) -> list[str]:
     must_have("policy_number", t.policy_number)
     must_have("police_report", t.police_report_number)
     must_have("email", t.contact_email)
-    if t.claimant_name and t.claimant_name.split()[-1] not in text:
+    if t.claimant_name and t.claimant_name not in text:
         problems.append("missing_claimant_name")
     if t.contact_phone and _digits(t.contact_phone) not in body_digits:
         problems.append("missing_phone")

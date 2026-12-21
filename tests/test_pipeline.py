@@ -171,28 +171,54 @@ async def test_openai_compat_extractor_survives_server_down() -> None:
     assert not p.valid and p.error.startswith("http_error")
 
 
-async def test_generate_local_retries_bad_json(tmp_path: Path) -> None:
-    scen = SCEN[:6]
+def _faithful_from_prompt(prompt: str, drop: str | None = None) -> str:
+    """Fake teacher: a body stating every MUST INCLUDE fact (optionally dropping one)."""
+    sheet = json.loads(prompt[prompt.index("{") : prompt.rindex("}") + 1])
+    facts = [f for f in sheet["MUST INCLUDE"] if not (drop and f.startswith(drop))]
+    decoy = [st for st in sheet["STYLE"] if "CLM-" in st]
+    body = "Hello team, writing about my situation. " + " ".join(facts + decoy)
+    return json.dumps({"subject": None, "body": body})
+
+
+async def test_generate_local_retries_bad_json_and_repairs(tmp_path: Path) -> None:
+    scen = [s for s in SCEN if s.truth.policy_number][:6]
     seen: dict[str, int] = {}
 
     def handler(req: httpx.Request) -> httpx.Response:
-        prompt = json.loads(req.content)["messages"][1]["content"]
+        msgs = json.loads(req.content)["messages"]
+        prompt = msgs[1]["content"]
         seen[prompt] = seen.get(prompt, 0) + 1
-        if seen[prompt] == 1:
+        n = seen[prompt]
+        if n == 1:
             return httpx.Response(200, json=_chat_response("Sure! Here's the message: {broken"))
-        return httpx.Response(
-            200,
-            json=_chat_response(
-                'Here you go:\n{"subject": null, "body": "a sufficiently long message body text"}'
-            ),
-        )
+        if n == 2:  # valid JSON but drops the policy number -> gate fails -> repair
+            return httpx.Response(
+                200, json=_chat_response(_faithful_from_prompt(prompt, drop="Policy number"))
+            )
+        assert "policy number is missing" in msgs[-1]["content"]
+        return httpx.Response(200, json=_chat_response(_faithful_from_prompt(prompt)))
 
     client = httpx.AsyncClient(base_url="http://large", transport=httpx.MockTransport(handler))
     paths = Paths(tmp_path)
     res = await generate_local(scen, paths, Settings(local_concurrency=2), client=client)
     assert res == {"ok": 6, "failed": 0}
-    assert all(v == 2 for v in seen.values())
-    assert next(read_jsonl(paths.drafts))["mode"] == "local"
+    recs = list(read_jsonl(paths.drafts))
+    assert all(r["attempts"] == 3 and r["mode"] == "local" for r in recs)
+
+
+async def test_generate_local_gives_up_after_attempts(tmp_path: Path) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        prompt = json.loads(req.content)["messages"][1]["content"]
+        return httpx.Response(
+            200, json=_chat_response(_faithful_from_prompt(prompt, drop="Policy number"))
+        )
+
+    scen = [s for s in SCEN if s.truth.policy_number][:2]
+    client = httpx.AsyncClient(base_url="http://large", transport=httpx.MockTransport(handler))
+    paths = Paths(tmp_path)
+    res = await generate_local(scen, paths, Settings(), client=client, attempts_per_item=2)
+    assert res == {"ok": 0, "failed": 2}
+    assert "missing_policy_number" in next(read_jsonl(paths.failures))["error"]
 
 
 def test_parse_local_draft() -> None:

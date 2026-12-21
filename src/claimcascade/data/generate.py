@@ -34,8 +34,10 @@ from claimcascade.data.prompts import (
     DRAFT_JSON_SCHEMA,
     SYSTEM_PROMPT,
     DraftMessage,
+    render_message,
     render_user_prompt,
 )
+from claimcascade.data.quality import check_message
 from claimcascade.data.scenarios import Scenario
 from claimcascade.log import get_logger
 
@@ -236,17 +238,56 @@ def parse_local_draft(raw: str) -> DraftMessage:
         raise ValueError(f"invalid_json: {e.errors()[0]['msg']}") from e
 
 
+_FIELD_WORDS = {
+    "policy_number": ("the policy number", "policy_number"),
+    "police_report": ("the police report number", "police_report_number"),
+    "email": ("the email address", "contact_email"),
+    "phone": ("the callback phone number", "contact_phone"),
+    "claimant_name": ("the policyholder's full name", "claimant_name"),
+    "amount": ("the estimated loss amount", "estimated_loss_usd"),
+}
+
+
+def repair_instructions(s: Scenario, problems: list[str]) -> str:
+    """Turn quality-gate reason codes into specific instructions for a rewrite."""
+    t = s.truth
+    lines = []
+    for p in problems:
+        kind, _, what = p.partition("_")
+        if kind == "missing" and what in _FIELD_WORDS:
+            label, attr = _FIELD_WORDS[what]
+            value = getattr(t, attr)
+            shown = f"${value:,}" if attr == "estimated_loss_usd" else value
+            lines.append(f"- {label} is missing. Include it exactly as: {shown}")
+        elif kind == "missing" and what == "decoy":
+            lines.append(f"- mention the old, unrelated, closed claim {s.decoy_reference}")
+        elif kind in {"leaked", "extra"}:
+            noun = what.replace("_", " ")
+            lines.append(f"- remove every {noun}: it is not on the fact sheet (MUST NOT MENTION)")
+        elif p == "too_short":
+            lines.append("- the message is too short; write a complete message")
+        else:
+            lines.append(f"- fix: {p}")
+    return (
+        "Your draft does not match the FACT SHEET:\n"
+        + "\n".join(lines)
+        + "\nRewrite the whole message with these fixes, keeping the same channel, tone and "
+        'style. Return only the JSON object with "subject" and "body".'
+    )
+
+
 async def generate_local(
     scenarios: list[Scenario],
     paths: Paths,
     settings: Settings,
     client: httpx.AsyncClient | None = None,
-    attempts_per_item: int = 3,
+    attempts_per_item: int = 4,
 ) -> dict[str, int]:
     """Free generation with a local open model behind an OpenAI-compatible server.
 
-    Open models occasionally return malformed JSON, so each scenario gets a few attempts
-    before it is logged as a failure.
+    Open models sometimes return malformed JSON or drop a required fact, so every draft is
+    checked by the quality gate immediately; failures get targeted repair feedback, with up
+    to `attempts_per_item` tries before the scenario is logged as a failure.
     """
     from claimcascade.extract.openai_compat import chat_completion
 
@@ -266,18 +307,20 @@ async def generate_local(
     sem = asyncio.Semaphore(settings.local_concurrency)
 
     async def one(s: Scenario) -> tuple[Scenario, dict[str, Any] | None, str | None]:
-        payload = {
-            "model": settings.served_model_name,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": render_user_prompt(s) + LOCAL_FORMAT_HINT},
-            ],
-            "max_tokens": 1200,
-            "temperature": settings.teacher_temperature,
-        }
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": render_user_prompt(s) + LOCAL_FORMAT_HINT},
+        ]
         err = "unknown"
+        tokens_in = tokens_out = 0
         async with sem:
-            for _ in range(attempts_per_item):
+            for attempt in range(1, attempts_per_item + 1):
+                payload = {
+                    "model": settings.served_model_name,
+                    "messages": messages,
+                    "max_tokens": 1200,
+                    "temperature": settings.teacher_temperature,
+                }
                 try:
                     body = await chat_completion(client, payload)
                 except httpx.ConnectError as e:
@@ -287,16 +330,30 @@ async def generate_local(
                 except httpx.HTTPError as e:
                     err = f"http_error: {type(e).__name__}"
                     continue
+                u = body.get("usage") or {}
+                tokens_in += u.get("prompt_tokens", 0)
+                tokens_out += u.get("completion_tokens", 0)
                 choice = body["choices"][0]
+                content = (choice.get("message") or {}).get("content") or ""
                 if choice.get("finish_reason") == "length":
                     err = "max_tokens"
                     continue
                 try:
-                    draft = parse_local_draft((choice.get("message") or {}).get("content") or "")
+                    draft = parse_local_draft(content)
                 except ValueError as e:
                     err = str(e)
                     continue
-                u = body.get("usage") or {}
+                # Generate -> verify -> repair: run the quality gate now and, if the draft
+                # breaks the fact sheet, ask the model to fix exactly what is wrong.
+                problems = check_message(s, render_message(s, draft))
+                if problems:
+                    err = "quality: " + ",".join(problems)
+                    messages = [
+                        *messages,
+                        {"role": "assistant", "content": content},
+                        {"role": "user", "content": repair_instructions(s, problems)},
+                    ]
+                    continue
                 return (
                     s,
                     {
@@ -305,9 +362,10 @@ async def generate_local(
                         "body": draft.body,
                         "model": settings.large_model,
                         "mode": "local",
+                        "attempts": attempt,
                         "usage": {
-                            "input_tokens": u.get("prompt_tokens", 0),
-                            "output_tokens": u.get("completion_tokens", 0),
+                            "input_tokens": tokens_in,
+                            "output_tokens": tokens_out,
                             "cache_read_input_tokens": 0,
                             "cache_creation_input_tokens": 0,
                         },
