@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+.DS_Store
+
+# Generated data and model artifacts (published to Hugging Face, not git)
+data/*
+!data/.gitkeep
+runs/
+checkpoints/
