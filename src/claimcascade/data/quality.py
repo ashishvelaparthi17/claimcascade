@@ -34,6 +34,10 @@ _NO_INJURY_RE = re.compile(
 _MONEY_RE = re.compile(r"\$\s?\d|\b\d[\d,]*(?:\.\d+)?\s?(?:k|K|dollars|bucks|USD)\b")
 
 
+def _squash(s: str) -> str:
+    return re.sub(r"\s+", " ", s).casefold()
+
+
 def _digits(s: str) -> str:
     return re.sub(r"\D", "", s)
 
@@ -64,7 +68,9 @@ def check_message(s: Scenario, text: str) -> list[str]:
     must_have("policy_number", t.policy_number)
     must_have("police_report", t.police_report_number)
     must_have("email", t.contact_email)
-    if t.claimant_name and t.claimant_name not in text:
+    # Names are matched case- and whitespace-insensitively: "karen cooper" in an all-lowercase
+    # message is still the right name (the scorer compares names the same way).
+    if t.claimant_name and _squash(t.claimant_name) not in _squash(text):
         problems.append("missing_claimant_name")
     if t.contact_phone and _digits(t.contact_phone) not in body_digits:
         problems.append("missing_phone")

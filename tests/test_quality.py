@@ -38,6 +38,15 @@ def test_missing_identifier_is_caught() -> None:
     assert "missing_policy_number" in check_message(s, text)
 
 
+def test_lowercase_name_is_accepted_but_wrong_name_is_not() -> None:
+    s = SCENARIOS[0]
+    name = s.truth.claimant_name
+    text = _faithful_text(s).replace(name, name.lower().replace(" ", "  "))
+    assert "missing_claimant_name" not in check_message(s, text)
+    wrong = _faithful_text(s).replace(name, name.split()[0] + " Smithers")
+    assert "missing_claimant_name" in check_message(s, wrong)
+
+
 def test_leaked_policy_number_is_caught() -> None:
     s = next(s for s in SCENARIOS if s.truth.is_claim and s.truth.policy_number is None)
     assert "leaked_policy_number" in check_message(s, _faithful_text(s) + " Policy AUT-00000000.")
