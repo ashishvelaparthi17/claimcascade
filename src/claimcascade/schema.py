@@ -1,6 +1,6 @@
 """The claims-intake contract.
 
-`ClaimExtraction` is what every model in the cascade (small fine-tuned model, frontier
+`ClaimExtraction` is what every model in the cascade (small fine-tuned model, large
 model, human) must produce from a raw first-notice-of-loss (FNOL) message. A field is
 `None` when the message does not state it; models must not guess.
 

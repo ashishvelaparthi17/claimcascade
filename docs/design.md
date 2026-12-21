@@ -2,7 +2,7 @@
 
 ## Problem
 
-A personal-lines insurer receives first notice of loss (FNOL) as free text: emails, web forms, SMS and voicemail transcripts. Intake has to turn each message into structured fields and a routing decision. A frontier LLM does this well, but at production volume it is expensive and slow, and sending policyholder data to an external API may be prohibited. A small self-hosted model is cheap and private, but it makes more mistakes.
+A personal-lines insurer receives first notice of loss (FNOL) as free text: emails, web forms, SMS and voicemail transcripts. Intake has to turn each message into structured fields and a routing decision. A large hosted LLM does this well, but at production volume it is expensive and slow, and sending policyholder data to an external API may be prohibited. A small self-hosted model is cheap and private, but it makes more mistakes.
 
 **Question this project answers:** how much of the traffic can a small fine-tuned model handle on its own, and how should the rest be routed, so that total cost is minimized while the rate of *confidently wrong* decisions stays under a set budget?
 
@@ -28,12 +28,12 @@ Typos, non-native phrasing, prompt injection, decoy reference numbers, unrelated
 `assign_split` hashes the scenario ID, so generating more data never moves an existing example between train and test. Dedup happens before splitting, so near-duplicates can't leak across splits.
 
 ### 6. Generation is resumable and cheap
-- Local open models are the default ($0). With Claude, the Batch API is preferred (50% price), and batch IDs are saved to disk after each submit, so a crash between submit and collect loses nothing.
-- Online mode caps concurrency with a semaphore and relies on the SDK's retries (exponential backoff, `retry-after`). Auth or unknown-model errors stop the run immediately, since every request would fail.
+- Generation runs on a local open model ($0). Each draft is checked by the quality gate as soon as it is written, and failures get targeted repair instructions (up to 4 attempts). On the first real test this raised the pass rate from 5/10 to 18/20.
+- Concurrency is capped with a semaphore, transient server errors are retried with backoff, and an unreachable model server stops the run immediately, since every request would fail.
 - Output is append-only JSONL with periodic fsync. A truncated last line from a crash is skipped on read, and finished scenario IDs are never requested again.
 
 ### 7. Open models by default
-The teacher, the large tier and the small tier are all open models served locally, so the whole project runs at $0 and no customer text ever leaves the machine. That matches how regulated insurers actually deploy. Claude is a drop-in option for the teacher or as a comparison tier. Trade-off: a 7B teacher writes plainer, less varied messages than a frontier model, so the quality gate and dedup matter more.
+The teacher, the large tier and the small tier are all open models served locally, so the whole project runs at $0 and no customer text ever leaves the machine. That matches how regulated insurers actually deploy. Trade-off: a 7B teacher writes plainer, less varied messages than a much larger model, so the quality gate, the repair loop and dedup matter more.
 
 ### 8. Confidence = self-consistency + token log-probabilities
 The small model's answer is accepted only if it is valid JSON, its routing decision matches its own fields, and its *minimum* token log-probability clears a threshold. The minimum, not the mean, is used because one shaky digit in a policy number is what matters. The large tier has no threshold. It is accepted when valid and consistent, unless it disagrees with the small model on the routing decision; disagreement goes to a human.

@@ -17,7 +17,6 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-  "anthropic>=2.20",
   "pydantic>=2.8",
   "pydantic-settings>=2.4",
   "structlog>=24.1",

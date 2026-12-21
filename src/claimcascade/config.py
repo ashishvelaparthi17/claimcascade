@@ -6,7 +6,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,10 +16,6 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     runs_dir: Path = Path("runs")
 
-    # Credentials. Falls back to the SDK's own lookup (ANTHROPIC_API_KEY, `ant auth login`).
-    anthropic_api_key: SecretStr | None = None
-
-    # ---------------------------------------------------------------- free, local (default)
     # Models served by `mlx_lm.server` (Apple Silicon) or vLLM, OpenAI-compatible.
     # Large open model: writes training messages (teacher) and is the cascade's 2nd stage.
     large_base_url: str = "http://127.0.0.1:8081"
@@ -37,21 +33,8 @@ class Settings(BaseSettings):
     small_price_per_mtok: float = 0.02
     large_price_per_mtok: float = 0.15
 
-    # ---------------------------------------------------------------- optional paid (Claude)
-    # Which backend writes the training messages: "local" (free) or "anthropic" (paid).
-    teacher_backend: str = "local"
+    # Teacher sampling temperature (higher = more varied messages).
     teacher_temperature: float = 0.8
-    teacher_model: str = "claude-opus-5-5"
-    teacher_effort: str = "low"
-    teacher_max_tokens: int = 4000
-    price_input_per_mtok: float = 4.0
-    price_output_per_mtok: float = 20.0
-
-    # Claude as an optional frontier stage / baseline.
-    frontier_model: str = "claude-opus-5-5"
-    frontier_effort: str = "low"
-    frontier_price_input_per_mtok: float = 4.0
-    frontier_price_output_per_mtok: float = 20.0
 
     # Service: routing policy (from `claimcascade cascade calibrate`), load shedding, deadline.
     policy_path: Path | None = None
@@ -64,16 +47,8 @@ class Settings(BaseSettings):
     # Cost of one manual review by a claims handler, used in cascade economics.
     human_review_cost_usd: float = 4.0
 
-    # Concurrency and retries for API calls.
-    concurrency: int = Field(default=8, ge=1, le=256)
-    max_retries: int = Field(default=6, ge=0)
-    request_timeout_s: float = 120.0
-
     log_level: str = "INFO"
     log_json: bool = True
-
-    def api_key(self) -> str | None:
-        return self.anthropic_api_key.get_secret_value() if self.anthropic_api_key else None
 
 
 @lru_cache(maxsize=1)

@@ -1,6 +1,6 @@
 """Prompts for the teacher model that writes synthetic intake messages.
 
-The system prompt is constant across every request so it can be cached. All
+The system prompt is constant across every request so every request shares it. All
 per-scenario content goes in the user turn.
 """
 
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -31,19 +30,6 @@ class DraftMessage(BaseModel):
     subject: str | None
     body: str
 
-
-DRAFT_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "subject": {
-            "type": ["string", "null"],
-            "description": "Email subject; null for non-email channels.",
-        },
-        "body": {"type": "string", "description": "The full message text."},
-    },
-    "required": ["subject", "body"],
-    "additionalProperties": False,
-}
 
 SYSTEM_PROMPT = """\
 You write realistic, fictional customer messages received by a US personal-lines insurance company \

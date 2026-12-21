@@ -1,4 +1,4 @@
-"""Build extractors by tier name: small | large | claude."""
+"""Build extractors by tier name: small | large."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from claimcascade.config import Settings
 from claimcascade.extract.base import Extractor
 from claimcascade.extract.openai_compat import OpenAICompatExtractor
 
-TIERS = ("small", "large", "claude")
+TIERS = ("small", "large")
 
 
 def build_extractor(tier: str, settings: Settings) -> Extractor:
@@ -26,8 +26,4 @@ def build_extractor(tier: str, settings: Settings) -> Extractor:
             settings.large_price_per_mtok,
             settings.local_timeout_s,
         )
-    if tier == "claude":
-        from claimcascade.extract.frontier import ClaudeExtractor
-
-        return ClaudeExtractor(settings)
     raise ValueError(f"unknown tier {tier!r}; expected one of {TIERS}")

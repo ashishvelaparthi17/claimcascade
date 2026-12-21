@@ -18,6 +18,10 @@ def _faithful_text(s) -> str:  # type: ignore[no-untyped-def]
         parts.append(f"Police report {t.police_report_number}.")
     if t.estimated_loss_usd is not None:
         parts.append(f"Damage is about ${t.estimated_loss_usd:,}.")
+    if t.injuries_reported is True:
+        parts.append("My passenger was hurt and went to urgent care.")
+    elif t.injuries_reported is False:
+        parts.append("Nobody was hurt.")
     if Hazard.DECOY_REFERENCE in s.hazards:
         parts.append(f"Unrelated: my old claim {s.decoy_reference} is closed.")
     return " ".join(parts)

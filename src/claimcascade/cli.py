@@ -21,12 +21,9 @@ import typer
 from claimcascade.config import Settings, get_settings
 from claimcascade.data.build import build_dataset, load_scenarios
 from claimcascade.data.generate import (
-    FatalAPIError,
+    ModelServerUnavailable,
     Paths,
-    collect_batches,
     generate_local,
-    generate_online,
-    submit_batches,
     usage_report,
 )
 from claimcascade.data.io import ids_in, read_jsonl, write_json_atomic, write_jsonl_atomic
@@ -96,9 +93,6 @@ def preview(index: int = 0, data_dir: DataDir = None) -> None:
 
 @data_app.command()
 def generate(
-    mode: Annotated[
-        str, typer.Option(help="local (free) | online | batch (Claude, paid)")
-    ] = "local",
     limit: Annotated[int | None, typer.Option(help="Only the first N scenarios.")] = None,
     data_dir: DataDir = None,
 ) -> None:
@@ -106,25 +100,10 @@ def generate(
     settings, paths = _setup(data_dir)
     scenarios = list(load_scenarios(paths).values())[:limit]
     try:
-        if mode == "local":
-            typer.echo(json.dumps(asyncio.run(generate_local(scenarios, paths, settings))))
-        elif mode == "online":
-            typer.echo(json.dumps(asyncio.run(generate_online(scenarios, paths, settings))))
-        elif mode == "batch":
-            ids = submit_batches(scenarios, paths, settings)
-            typer.echo(f"submitted {len(ids)} batch(es); run `claimcascade data collect --wait`")
-        else:
-            raise typer.BadParameter("mode must be local, online or batch")
-    except FatalAPIError as e:
-        typer.echo(f"fatal: {e}", err=True)
+        typer.echo(json.dumps(asyncio.run(generate_local(scenarios, paths, settings))))
+    except ModelServerUnavailable as e:
+        typer.echo(f"fatal: {e} (start it with scripts/serve_models.sh)", err=True)
         raise typer.Exit(2) from e
-
-
-@data_app.command()
-def collect(wait: bool = False, data_dir: DataDir = None) -> None:
-    """Download finished Claude batch results."""
-    settings, paths = _setup(data_dir)
-    typer.echo(json.dumps(collect_batches(paths, settings, wait=wait)))
 
 
 @data_app.command()
@@ -136,7 +115,7 @@ def build(data_dir: DataDir = None) -> None:
 
 @data_app.command()
 def status(data_dir: DataDir = None) -> None:
-    """Progress and (estimated) spend so far."""
+    """Progress so far."""
     settings, paths = _setup(data_dir)
     typer.echo(
         json.dumps(
@@ -170,7 +149,7 @@ def train_prepare(
 
 @eval_app.command("predict")
 def eval_predict(
-    tier: Annotated[str, typer.Option(help="small | large | claude")],
+    tier: Annotated[str, typer.Option(help="small | large")],
     split: Split = "test",
     limit: int | None = None,
     data_dir: DataDir = None,
@@ -181,12 +160,13 @@ def eval_predict(
 
     settings, paths = _setup(data_dir)
     rows = _rows(paths, split)[:limit]
-    concurrency = settings.concurrency if tier == "claude" else settings.local_concurrency
 
     async def go() -> int:
         ex = build_extractor(tier, settings)
         try:
-            return await run_predictions(ex, rows, _pred_path(settings, tier, split), concurrency)
+            return await run_predictions(
+                ex, rows, _pred_path(settings, tier, split), settings.local_concurrency
+            )
         finally:
             await ex.aclose()
 
@@ -236,7 +216,6 @@ def cascade_calibrate(
 @app.command()
 def report(
     budget: float = 0.01,
-    include_claude: bool = False,
     out: Path = Path("runs/latest/report"),
     data_dir: DataDir = None,
 ) -> None:
@@ -245,7 +224,7 @@ def report(
     from claimcascade.eval.runner import load_predictions
 
     settings, paths = _setup(data_dir)
-    tiers = ["small", "large"] + (["claude"] if include_claude else [])
+    tiers = ["small", "large"]
     preds = {
         t: {sp: load_predictions(_pred_path(settings, t, sp)) for sp in ("val", "test")}
         for t in tiers

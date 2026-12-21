@@ -19,6 +19,18 @@ from claimcascade.data.scenarios import Hazard, Scenario
 _POLICY_RE = re.compile(r"\b(?:AUT|HOM|RNT)-\d{8}\b")
 _REPORT_RE = re.compile(r"\bPR-\d{4}-\d{5}\b")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+_INJURY_RE = re.compile(
+    r"\b(hurt|injur\w*|pain\w*|hospital\w*|emergency room|ER\b|urgent care|ambulance|"
+    r"bleed\w*|fractur\w*|broken (arm|leg|wrist|rib|nose|ankle)|sprain\w*|whiplash|"
+    r"bruis\w*|concuss\w*|stitches|burn(ed|s)? (on|to) (his|her|my|their))",
+    re.IGNORECASE,
+)
+_NO_INJURY_RE = re.compile(
+    r"\b(no ?one|nobody|no one|not anyone|none of us|everyone('s| is| was)?)\b[^.!?]{0,40}"
+    r"\b(hurt|injur\w*|ok|okay|fine|safe|unharmed)\b|\bno injur\w*|\bunhurt\b|\bunharmed\b|"
+    r"\b(wasn't|was not|weren't|were not|not) (hurt|injured)",
+    re.IGNORECASE,
+)
 _MONEY_RE = re.compile(r"\$\s?\d|\b\d[\d,]*(?:\.\d+)?\s?(?:k|K|dollars|bucks|USD)\b")
 
 
@@ -78,6 +90,17 @@ def check_message(s: Scenario, text: str) -> list[str]:
         problems.append("leaked_phone")
     if t.is_claim and t.estimated_loss_usd is None and _MONEY_RE.search(text):
         problems.append("leaked_amount")
+    # Injury wording must support the label (the teacher sometimes writes vague near-misses).
+    if t.injuries_reported is True and not _INJURY_RE.search(text):
+        problems.append("missing_injury")
+    if t.injuries_reported is False and not _NO_INJURY_RE.search(text):
+        problems.append("missing_no_injury")
+    if (
+        t.injuries_reported is None
+        and t.is_claim
+        and (_NO_INJURY_RE.search(text) or re.search(r"\binjur\w*", text, re.IGNORECASE))
+    ):
+        problems.append("leaked_injury_status")
     if Hazard.DECOY_REFERENCE in s.hazards and s.decoy_reference and s.decoy_reference not in text:
         problems.append("missing_decoy")
 

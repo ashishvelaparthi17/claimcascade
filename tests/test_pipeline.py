@@ -60,6 +60,17 @@ def test_parse_extraction_handles_fences_and_garbage() -> None:
     assert parse_extraction('{"is_claim": "maybe"}')[1].startswith("schema")
 
 
+def test_parse_extraction_maps_placeholder_strings_to_null() -> None:
+    t = next(s.truth for s in SCEN if s.truth.is_claim and s.truth.police_report_number is None)
+    obj = json.loads(target_json(t))
+    obj["police_report_number"] = "null"
+    obj["contact_email"] = "Not available" if t.contact_email is None else t.contact_email
+    parsed, err = parse_extraction(json.dumps(obj))
+    assert err is None and parsed is not None
+    assert parsed.police_report_number is None
+    assert parsed.contact_email == t.contact_email
+
+
 def test_scorer_flags_critical_errors() -> None:
     injury = next(s.truth for s in SCEN if s.truth.next_action is NextAction.ESCALATE_INJURY)
     pred = injury.model_copy(update={"next_action": NextAction.CREATE_CLAIM})
