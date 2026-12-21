@@ -6,7 +6,7 @@
 - **Private by design:** customer messages never leave your own hardware.
 - **Production-shaped:** stateless API that degrades to human review, independently scalable model tiers, Prometheus metrics, Docker, CI.
 
-> Status: all components are built and tested (37 tests, CI on Python 3.11–3.13). The first full run on real generated data is next; the results table below will be filled from `REPORT.md`.
+> Status: v1 complete. Built, tested (39 tests, CI on Python 3.11–3.13) and evaluated on a held-out test split. Results below are from `claimcascade report`.
 
 ## Architecture
 
@@ -89,15 +89,26 @@ The routing decision (`create_claim`, `request_missing_info`, `escalate_injury`,
 
 ## Results
 
-*Pending the first full run.* `claimcascade report` writes `runs/latest/report/REPORT.md` with:
+Held-out test split: 227 messages. The cascade policy was chosen on the validation split (245 messages) under a 1% budget of *confidently wrong* decisions, then run once on test.
 
-| | Routing accuracy | Critical errors | Cost / 1k | p50 / p95 latency |
+| | Routing accuracy | Critical errors | Model cost / 1k | Latency |
 |---|---|---|---|---|
-| small alone | – | – | – | – |
-| large alone | – | – | – | – |
-| **cascade** (calibrated on val, reported on test) | – | – | – | – |
+| small alone (Qwen2.5-1.5B + LoRA) | **99.1%** | **0.9%** | $0.014 | p50 1.2 s |
+| large alone (Qwen2.5-7B, prompted) | 80.6% | 14.1% | $0.111 | p50 4.7 s |
+| **cascade** (small → large → human) | 99.1% on auto decisions | 0.9% | $0.047 | mean 2.6 s |
 
-plus a cost-vs-risk curve and per-hazard robustness (typos, prompt injection, decoy numbers…).
+Cascade routing on test: **71% small, 23% large, 6% human.** Human review is priced at $4 per message, which brings the full cascade to $229 per 1k. That is about 94% less than having a person read every message.
+
+![Routing accuracy by hazard](docs/img/hazards.png)
+
+**What the numbers say, honestly:**
+
+- **Fine-tuning beat model size.** The 1.5B model trained on 2k labelled messages scored far higher than a 7B model prompted with the same schema. The 7B's main failure was opening claims when information was missing (32 of 227 test messages).
+- **Cleaning the data mattered more than any model change.** In the first run, about 11% of training examples had a date label that the message text did not support. The small model learned to copy the "Received" date, and its critical error rate on test was 7.0%. A quality-gate check for date wording, plus a rebuilt dataset, cut that to 0.9%.
+- **The confidence signal works, but the second tier is weak.** On validation, the cascade halved confidently wrong decisions, from 1.6% to 0.8%. On test, the router flagged both of the small model's mistakes and sent them to the 7B, which confirmed the wrong answer. With only 2 errors on test, the difference between the cascade and the small model alone can't be measured. A stronger second tier, or sending low-confidence messages straight to a human, is the obvious next experiment.
+- **Known gaps:** `incident_date` is right only 75% of the time, because relative dates ("last Tuesday") need date arithmetic. City and state are about 79%. Neither affects the routing decision, but both would matter in a real claim record. All the data is synthetic: the next step is a small hand-written test set.
+
+Full report, including the cost-vs-risk curve: [`docs/img/cost_vs_risk.png`](docs/img/cost_vs_risk.png). To reproduce it, run `claimcascade report`.
 
 **Critical errors** are the mistakes that hurt an insurer: missed injury escalations, claims opened with missing information, and invented policy or report numbers.
 
